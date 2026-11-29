@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Header } from './components/Header';
 import { ImageUploaderCard } from './components/ImageUploaderCard';
 import { ImageEditorModal } from './components/ImageEditorModal';
@@ -38,6 +38,23 @@ export default function App() {
   );
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [footerDialog, setFooterDialog] = useState<FooterDialogType>(null);
+
+  // Check backend /api/health on mount to verify server-side Photoroom API configuration
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((data: { aiProviderConfigured?: boolean }) => {
+        if (typeof data.aiProviderConfigured === 'boolean') {
+          setUploadConfig((prev) => ({
+            ...prev,
+            apiEndpointConfigured: Boolean(data.aiProviderConfigured),
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep default if offline
+      });
+  }, []);
 
   const handleUpdateMaxFileSizeMB = (newMaxMB: number) => {
     setUploadConfig((prev) => ({
@@ -184,6 +201,10 @@ export default function App() {
           onReplaceClick={() => {
             setEditingImage(null);
             setSelectedImage(null);
+          }}
+          onUpdateImage={(updated) => {
+            setSelectedImage(updated);
+            setEditingImage(updated);
           }}
         />
       )}

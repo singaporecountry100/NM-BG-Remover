@@ -9,11 +9,13 @@ import {
   Trash2,
   SlidersHorizontal,
   CheckCircle2,
-  FileImage,
+  Sparkles,
+  Download,
+  Loader2,
   X,
 } from 'lucide-react';
 import {
-   SelectedImageMeta,
+  SelectedImageMeta,
   UploadConfig,
   formatFileSize,
 } from '../config/uploadConfig';
@@ -39,9 +41,20 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [isLoadingImage, setIsLoadingImage] = useState(false);
+  const [isRemovingBg, setIsRemovingBg] = useState(false);
+  const [previewTab, setPreviewTab] = useState<'original' | 'processed'>('original');
   const [showConfigPopover, setShowConfigPopover] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync active preview tab when processedPngUrl arrives or resets
+  useEffect(() => {
+    if (selectedImage?.processedPngUrl) {
+      setPreviewTab('processed');
+    } else {
+      setPreviewTab('original');
+    }
+  }, [selectedImage?.id, selectedImage?.processedPngUrl]);
 
   const validateAndLoadFile = useCallback(
     (file: File, sourceType: 'file' | 'drop' | 'paste') => {
@@ -265,6 +278,85 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
     img.src = trimmed;
   };
 
+  const handleRunPhotoroomRemoval = async () => {
+    if (!selectedImage || isRemovingBg) return;
+    setIsRemovingBg(true);
+    setErrorMsg(null);
+    setStatusNotice(null);
+
+    try {
+      const formData = new FormData();
+
+      if (selectedImage.file) {
+        formData.append(
+          'image_file',
+          selectedImage.file,
+          selectedImage.filename
+        );
+      } else {
+        const srcRes = await fetch(selectedImage.previewUrl);
+        if (!srcRes.ok) {
+          throw new Error(
+            `Could not load source image data for upload (HTTP ${srcRes.status}).`
+          );
+        }
+        const blob = await srcRes.blob();
+        formData.append(
+          'image_file',
+          blob,
+          selectedImage.filename || 'upload.png'
+        );
+      }
+
+      const res = await fetch(config.apiEndpointPath, {
+        method: 'POST',
+        body: formData,
+      });
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        resultDataUrl?: string;
+        sizeBytes?: number;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.resultDataUrl) {
+        setErrorMsg(
+          data.error ||
+            `Background removal API returned HTTP ${res.status}. Please verify your Photoroom Sandbox API key and upstream URL.`
+        );
+        return;
+      }
+
+      const updatedImage: SelectedImageMeta = {
+        ...selectedImage,
+        processedPngUrl: data.resultDataUrl,
+        processedSizeBytes: data.sizeBytes,
+      };
+      onSelectImage(updatedImage);
+      setPreviewTab('processed');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Network error contacting ${config.apiEndpointPath}: ${err.message}`
+          : `Failed to reach backend API at ${config.apiEndpointPath}.`
+      );
+    } finally {
+      setIsRemovingBg(false);
+    }
+  };
+
+  const handleDownloadProcessedPng = () => {
+    if (!selectedImage?.processedPngUrl) return;
+    const baseName = selectedImage.filename.replace(/\.[^/.]+$/, '');
+    const link = document.createElement('a');
+    link.href = selectedImage.processedPngUrl;
+    link.download = `nm-bg-remover-${baseName || 'cutout'}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -325,7 +417,7 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
             <div className="flex items-start gap-2.5 text-xs sm:text-sm">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-semibold">Unable to Load Image</p>
+                <p className="font-semibold">Background Removal / Upload Error</p>
                 <p className="text-rose-700 mt-0.5 leading-relaxed">{errorMsg}</p>
               </div>
             </div>
@@ -491,12 +583,12 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
             <div className="flex items-center justify-center gap-1.5 text-xs text-slate-500">
               <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
               <span>
-                Privacy Notice: Selected images are validated locally in your browser. No files are uploaded or stored without your action.
+                Privacy Notice: Selected images are validated locally in your browser and processed securely via the server-side Photoroom API.
               </span>
             </div>
           </div>
         ) : (
-          /* STATE B: Valid Image Selected — Show Actual Preview, Thumbnail, Dimensions & Controls */
+          /* STATE B: Valid Image Selected — Show Preview, Photoroom AI Removal, Dimensions & Controls */
           <div className="p-6 sm:p-8 space-y-6">
             {/* Top Status Header */}
             <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
@@ -504,10 +596,14 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Image Validated & Ready for Editing
+                    {selectedImage.processedPngUrl
+                      ? 'Background Removed via Photoroom Sandbox API'
+                      : 'Image Validated & Ready for AI Background Removal'}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Client-side preview loaded · Original source image preserved
+                    {selectedImage.processedPngUrl
+                      ? 'Processed transparent PNG ready for download or studio editing'
+                      : 'Client-side preview loaded · Click Remove Background with AI or Edit Image'}
                   </p>
                 </div>
               </div>
@@ -539,26 +635,84 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
 
             {/* Preview + File Metadata Details Split */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-              {/* Large Original Image Preview (Unaltered, honest client-side preview) */}
-              <div className="md:col-span-7 bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col items-center justify-center min-h-[260px]">
-                <img
-                  src={selectedImage.previewUrl}
-                  alt={`Preview of ${selectedImage.filename}`}
-                  referrerPolicy="no-referrer"
-                  className="max-h-[280px] w-auto object-contain rounded-lg shadow-sm"
-                />
-                <span className="mt-2.5 text-[11px] text-slate-500">
-                  Original Uploaded Image Preview ({selectedImage.width} × {selectedImage.height} px)
-                </span>
+              {/* Left 7 Cols: Original vs Processed PNG Preview */}
+              <div className="md:col-span-7 flex flex-col border border-slate-200 rounded-xl overflow-hidden">
+                {selectedImage.processedPngUrl && (
+                  <div className="flex items-center justify-between px-4 py-2 bg-slate-100 border-b border-slate-200 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      Preview Layer
+                    </span>
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab('processed')}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                          previewTab === 'processed'
+                            ? 'bg-white text-blue-700 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Processed PNG
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab('original')}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                          previewTab === 'original'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Original
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={`relative p-4 flex flex-col items-center justify-center min-h-[260px] ${
+                    selectedImage.processedPngUrl && previewTab === 'processed'
+                      ? 'alpha-checkerboard-light'
+                      : 'bg-slate-50'
+                  }`}
+                >
+                  <img
+                    src={
+                      selectedImage.processedPngUrl && previewTab === 'processed'
+                        ? selectedImage.processedPngUrl
+                        : selectedImage.previewUrl
+                    }
+                    alt={`Preview of ${selectedImage.filename}`}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[280px] w-auto object-contain rounded-lg shadow-sm"
+                  />
+
+                  {isRemovingBg && (
+                    <div className="absolute inset-0 bg-white/80 backdrop-blur-xs flex flex-col items-center justify-center gap-2.5">
+                      <Loader2 className="w-7 h-7 text-[#2563EB] animate-spin" />
+                      <span className="text-xs font-semibold text-slate-800">
+                        Removing background via Photoroom Sandbox API...
+                      </span>
+                    </div>
+                  )}
+
+                  <span className="mt-2.5 text-[11px] text-slate-500">
+                    {selectedImage.processedPngUrl && previewTab === 'processed'
+                      ? `Processed Transparent PNG (${selectedImage.width} × ${selectedImage.height} px)`
+                      : `Original Uploaded Image Preview (${selectedImage.width} × ${selectedImage.height} px)`}
+                  </span>
+                </div>
               </div>
 
-              {/* Right Column: Thumbnail + Filename + Dimensions + Edit Image CTA */}
-              <div className="md:col-span-5 space-y-5">
+              {/* Right 5 Cols: Thumbnail + Filename + Dimensions + Actions */}
+              <div className="md:col-span-5 space-y-4">
                 {/* Thumbnail & Filename Card */}
                 <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="w-14 h-14 rounded-lg overflow-hidden border border-slate-300 bg-white shrink-0 flex items-center justify-center">
+                  <div className="w-14 h-14 rounded-lg overflow-hidden border border-slate-300 alpha-checkerboard-light shrink-0 flex items-center justify-center">
                     <img
-                      src={selectedImage.previewUrl}
+                      src={
+                        selectedImage.processedPngUrl || selectedImage.previewUrl
+                      }
                       alt={`Thumbnail of ${selectedImage.filename}`}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
@@ -579,26 +733,31 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
                 </div>
 
                 {/* Structured Technical Metadata List */}
-                <dl className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                <dl className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
                     <dt className="text-slate-500">Dimensions</dt>
                     <dd className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
                       {selectedImage.width} × {selectedImage.height} px
                     </dd>
                   </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
                     <dt className="text-slate-500">File Size</dt>
                     <dd className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                      {formatFileSize(selectedImage.sizeBytes)}
+                      {formatFileSize(
+                        selectedImage.processedSizeBytes ||
+                          selectedImage.sizeBytes
+                      )}
                     </dd>
                   </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
                     <dt className="text-slate-500">Format</dt>
                     <dd className="font-mono uppercase font-semibold text-slate-900 mt-0.5">
-                      {selectedImage.mimeType.replace('image/', '')}
+                      {selectedImage.processedPngUrl
+                        ? 'PNG (RGBA)'
+                        : selectedImage.mimeType.replace('image/', '')}
                     </dd>
                   </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
                     <dt className="text-slate-500">Input Method</dt>
                     <dd className="font-semibold text-slate-900 capitalize mt-0.5">
                       {selectedImage.sourceType}
@@ -606,19 +765,50 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
                   </div>
                 </dl>
 
-                {/* Primary Edit Image Action Button */}
-                <div className="space-y-2">
+                {/* Primary AI Background Removal / Download & Edit Image Actions */}
+                <div className="space-y-2.5">
+                  {!selectedImage.processedPngUrl ? (
+                    <button
+                      type="button"
+                      disabled={isRemovingBg}
+                      onClick={handleRunPhotoroomRemoval}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 text-sm font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-60 rounded-xl shadow-md shadow-blue-600/15 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isRemovingBg ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Removing Background...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-4 h-4" />
+                          <span>Remove Background</span>
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleDownloadProcessedPng}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 text-sm font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] rounded-xl shadow-md shadow-blue-600/15 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download PNG</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onEditImage(selectedImage)}
-                    className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 text-sm font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] rounded-xl shadow-md shadow-blue-600/15 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <SlidersHorizontal className="w-4 h-4" />
-                    <span>Edit Image</span>
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                    <span>
+                      {selectedImage.processedPngUrl
+                        ? 'Edit Background (Colors, Gradients & Photos)'
+                        : 'Edit Image & Background Studio'}
+                    </span>
                   </button>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Opens the NM Image Inspector & Studio Workspace. Automated neural AI background removal will process via the backend API once connected.
-                  </p>
                 </div>
               </div>
             </div>
@@ -628,7 +818,9 @@ export const ImageUploaderCard: React.FC<ImageUploaderCardProps> = ({
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>
-                  Local browser preview active · Backend AI API status: Awaiting endpoint connection ({config.apiEndpointPath})
+                  {config.apiEndpointConfigured
+                    ? `Connected to Photoroom Sandbox API via server-side ${config.apiEndpointPath}`
+                    : `Backend AI API endpoint: ${config.apiEndpointPath}`}
                 </span>
               </div>
               <span className="font-mono tabular-nums text-slate-400">

@@ -23,6 +23,8 @@ export interface SelectedImageMeta {
   file?: File;
   filename: string;
   previewUrl: string;
+  processedPngUrl?: string;
+  processedSizeBytes?: number;
   width: number;
   height: number;
   sizeBytes: number;

@@ -1,192 +1,574 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
+  CheckCircle2,
   ServerCrash,
   ZoomIn,
   ZoomOut,
-  RotateCw,
+  Maximize2,
+  RotateCcw,
+  Undo2,
+  Redo2,
   Download,
-  Sliders,
-  Info,
+  Palette,
+  Blend,
+  Image as ImageIcon,
+  Upload,
+  Pipette,
+  Search,
+  Check,
+  Sparkles,
+  MoveHorizontal,
+  AlertCircle,
+  Loader2,
+  Move,
 } from 'lucide-react';
 import {
   SelectedImageMeta,
   UploadConfig,
   formatFileSize,
 } from '../config/uploadConfig';
-import { StudioViewport, ViewportMode } from './StudioViewport';
 import {
-  BACKDROP_PRESETS,
-  BackdropPreset,
-  BrushStroke,
-  ProcessedResult,
-  ProcessingOptions,
-  processImageBackground,
-} from '../utils/bgRemover';
+  BackgroundFitMode,
+  BackgroundTabType,
+  DEFAULT_BG_TRANSFORM,
+  EditorBackgroundState,
+  GALLERY_CATEGORIES,
+  GRADIENT_PRESETS,
+  GalleryCategory,
+  PHOTO_GALLERY_ITEMS,
+  SOLID_COLOR_PALETTE,
+  compositeSubjectWithBackground,
+  getGalleryPhotoThumbnailUrl,
+} from '../utils/backgroundCompositor';
+
+interface EyeDropperResult {
+  sRGBHex: string;
+}
+
+interface EyeDropperConstructor {
+  new (): {
+    open: () => Promise<EyeDropperResult>;
+  };
+}
+
+declare global {
+  interface Window {
+    EyeDropper?: EyeDropperConstructor;
+  }
+}
 
 interface ImageEditorModalProps {
   image: SelectedImageMeta;
   config: UploadConfig;
   onClose: () => void;
   onReplaceClick: () => void;
+  onUpdateImage?: (updated: SelectedImageMeta) => void;
 }
+
+const INITIAL_BG_STATE: EditorBackgroundState = {
+  mode: 'transparent',
+  solidColor: '#FFFFFF',
+  gradient: GRADIENT_PRESETS[0],
+  photoId: null,
+  uploadedBgUrl: null,
+  uploadedBgName: null,
+  transform: { ...DEFAULT_BG_TRANSFORM },
+};
 
 export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   image,
   config,
   onClose,
   onReplaceClick,
+  onUpdateImage,
 }) => {
-  // Default to 'source-inspector' so we never pretend backend AI background removal is running automatically
-  const [editorTab, setEditorTab] = useState<'source-inspector' | 'local-canvas-sandbox'>('source-inspector');
-  const [zoom, setZoom] = useState<number>(1);
-  const [rotation, setRotation] = useState<number>(0);
-  const [apiTriggerMessage, setApiTriggerMessage] = useState<string | null>(null);
+  // Active transparent PNG from Photoroom API
+  const [cutoutPngUrl, setCutoutPngUrl] = useState<string | null>(
+    image.processedPngUrl || null
+  );
   const [isCallingApi, setIsCallingApi] = useState<boolean>(false);
-  const [apiCutoutDataUrl, setApiCutoutDataUrl] = useState<string | null>(null);
+  const [apiErrorMsg, setApiErrorMsg] = useState<string | null>(null);
 
-  const handleRunBackendAiRemoval = async () => {
+  // Active Background Editor Tab
+  const [activeTab, setActiveTab] = useState<BackgroundTabType>('color');
+
+  // Undo / Redo History Stack for EditorBackgroundState
+  const [history, setHistory] = useState<EditorBackgroundState[]>([
+    INITIAL_BG_STATE,
+  ]);
+  const [historyIndex, setHistoryIndex] = useState<number>(0);
+  const currentBgState = history[historyIndex] || INITIAL_BG_STATE;
+
+  // Hex text input state
+  const [hexInput, setHexInput] = useState<string>('#FFFFFF');
+
+  // Photo Gallery search & category filter
+  const [photoSearch, setPhotoSearch] = useState<string>('');
+  const [photoCategory, setPhotoCategory] = useState<GalleryCategory>('All');
+
+  // Custom Background Upload error
+  const [bgUploadError, setBgUploadError] = useState<string | null>(null);
+  const customBgInputRef = useRef<HTMLInputElement>(null);
+
+  // Viewport Controls: Zoom, Before/After Preview Mode, Split Slider, Drag Repositioning
+  const [canvasZoom, setCanvasZoom] = useState<number>(1);
+  const [previewMode, setPreviewMode] = useState<'after' | 'split' | 'before'>(
+    'after'
+  );
+  const [splitPos, setSplitPos] = useState<number>(50);
+  const [isDraggingBg, setIsDraggingBg] = useState<boolean>(false);
+  const dragStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    startOffsetX: number;
+    startOffsetY: number;
+  } | null>(null);
+
+  // Actual HTML5 Canvas Composited Data URLs (PNG and status)
+  const [compositedPreviewUrl, setCompositedPreviewUrl] = useState<
+    string | null
+  >(null);
+  const [isCompositing, setIsCompositing] = useState<boolean>(false);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+
+  const eyeDropperSupported =
+    typeof window !== 'undefined' && Boolean(window.EyeDropper);
+
+  // Push new background state onto undo/redo history stack
+  const pushBgState = useCallback(
+    (
+      updater:
+        | EditorBackgroundState
+        | ((prev: EditorBackgroundState) => EditorBackgroundState)
+    ) => {
+      setHistory((prevHistory) => {
+        const current = prevHistory[historyIndex] || INITIAL_BG_STATE;
+        const nextState =
+          typeof updater === 'function' ? updater(current) : updater;
+        const sliced = prevHistory.slice(0, historyIndex + 1);
+        return [...sliced, nextState];
+      });
+      setHistoryIndex((prevIdx) => prevIdx + 1);
+    },
+    [historyIndex]
+  );
+
+  const handleUndo = () => {
+    if (historyIndex > 0) {
+      setHistoryIndex((i) => i - 1);
+    }
+  };
+
+  const handleRedo = () => {
+    if (historyIndex < history.length - 1) {
+      setHistoryIndex((i) => i + 1);
+    }
+  };
+
+  const handleResetToTransparent = () => {
+    setHexInput('#FFFFFF');
+    pushBgState({
+      ...INITIAL_BG_STATE,
+      uploadedBgUrl: currentBgState.uploadedBgUrl,
+      uploadedBgName: currentBgState.uploadedBgName,
+    });
+  };
+
+  // Run Photoroom Sandbox API background removal via multipart/form-data (`image_file`)
+  const handleRunPhotoroomApi = useCallback(async () => {
+    if (isCallingApi) return;
     setIsCallingApi(true);
-    setApiTriggerMessage(null);
+    setApiErrorMsg(null);
 
     try {
-      const payload = image.previewUrl.startsWith('data:')
-        ? { imageBase64: image.previewUrl }
-        : { imageUrl: image.previewUrl };
+      const formData = new FormData();
+
+      if (image.file) {
+        formData.append('image_file', image.file, image.filename);
+      } else {
+        // Convert previewUrl (data URL or sample URL) to a binary Blob
+        const fetched = await fetch(image.previewUrl);
+        if (!fetched.ok) {
+          throw new Error(
+            `Could not read source image for upload (HTTP ${fetched.status}).`
+          );
+        }
+        const blob = await fetched.blob();
+        formData.append(
+          'image_file',
+          blob,
+          image.filename || 'source-image.png'
+        );
+      }
 
       const response = await fetch(config.apiEndpointPath, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: formData,
       });
 
       const data = (await response.json()) as {
         ok?: boolean;
         resultDataUrl?: string;
+        sizeBytes?: number;
         error?: string;
       };
 
-      if (response.ok && data.ok && data.resultDataUrl) {
-        setApiCutoutDataUrl(data.resultDataUrl);
-        setApiTriggerMessage('AI background removal completed via backend API.');
-      } else {
-        setApiTriggerMessage(
+      if (!response.ok || !data.ok || !data.resultDataUrl) {
+        setApiErrorMsg(
           data.error ||
-            `Backend API (${config.apiEndpointPath}) returned HTTP ${response.status}. Configure REMOVE_BG_API_KEY in your environment secrets to enable live AI cutouts.`
+            `Photoroom API returned HTTP ${response.status}. Check your API key and image file.`
         );
+        return;
       }
-    } catch {
-      setApiTriggerMessage(
-        `Could not reach ${config.apiEndpointPath}. Configure REMOVE_BG_API_KEY on your server or Cloudflare Pages deployment to enable live AI background removal.`
+
+      setCutoutPngUrl(data.resultDataUrl);
+      if (onUpdateImage) {
+        onUpdateImage({
+          ...image,
+          processedPngUrl: data.resultDataUrl,
+          processedSizeBytes: data.sizeBytes,
+        });
+      }
+    } catch (err) {
+      setApiErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Network error while communicating with Photoroom Sandbox API.'
       );
     } finally {
       setIsCallingApi(false);
     }
-  };
+  }, [config.apiEndpointPath, image, isCallingApi, onUpdateImage]);
 
-  // Existing local canvas studio state (preserved from Turn 1)
-  const [options, setOptions] = useState<ProcessingOptions>({
-    tolerance: 36,
-    featherRadius: 2,
-    decontaminate: 65,
-    preserveInterior: true,
-    addDropShadow: false,
-  });
-  const [activeBackdrop, setActiveBackdrop] = useState<BackdropPreset>(
-    BACKDROP_PRESETS[0]
-  );
-  const [customColor, setCustomColor] = useState<string>('');
-  const [viewMode, setViewMode] = useState<ViewportMode>('split');
-  const [brushStrokes, setBrushStrokes] = useState<BrushStroke[]>([]);
-  const [checkerboardLight, setCheckerboardLight] = useState<boolean>(true);
-  const [processed, setProcessed] = useState<ProcessedResult | null>(null);
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
-
+  // Execute real HTML5 Canvas compositing whenever cutoutPngUrl or currentBgState changes
   useEffect(() => {
-    if (editorTab !== 'local-canvas-sandbox') return;
-    let cancelled = false;
-    setIsProcessing(true);
+    if (!cutoutPngUrl) {
+      setCompositedPreviewUrl(null);
+      return;
+    }
 
-    processImageBackground(
-      image.previewUrl,
-      options,
-      activeBackdrop,
-      customColor,
-      brushStrokes
-    )
+    let cancelled = false;
+    setIsCompositing(true);
+
+    compositeSubjectWithBackground(cutoutPngUrl, currentBgState, 'png', 0.96)
       .then((res) => {
         if (!cancelled) {
-          setProcessed(res);
-          setIsProcessing(false);
+          setCompositedPreviewUrl(res.dataUrl);
+          setIsCompositing(false);
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setIsProcessing(false);
+          setCompositedPreviewUrl(cutoutPngUrl);
+          setIsCompositing(false);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [editorTab, image.previewUrl, options, activeBackdrop, customColor, brushStrokes]);
+  }, [cutoutPngUrl, currentBgState]);
 
-  const handleDownloadSource = () => {
+  // Sync HEX input display when solidColor changes
+  useEffect(() => {
+    if (currentBgState.mode === 'color') {
+      setHexInput(currentBgState.solidColor.toUpperCase());
+    }
+  }, [currentBgState.mode, currentBgState.solidColor]);
+
+  // Pre-generate thumbnails for visible gallery items
+  const filteredGalleryItems = useMemo(() => {
+    const query = photoSearch.trim().toLowerCase();
+    return PHOTO_GALLERY_ITEMS.filter((item) => {
+      const matchesCat =
+        photoCategory === 'All' || item.category === photoCategory;
+      const matchesQuery =
+        !query ||
+        item.title.toLowerCase().includes(query) ||
+        item.category.toLowerCase().includes(query) ||
+        item.keywords.some((k) => k.toLowerCase().includes(query));
+      return matchesCat && matchesQuery;
+    });
+  }, [photoCategory, photoSearch]);
+
+  const handleSelectSolidColor = (hex: string) => {
+    const cleanHex = hex.toUpperCase();
+    setHexInput(cleanHex);
+    pushBgState((prev) => ({
+      ...prev,
+      mode: 'color',
+      solidColor: cleanHex,
+    }));
+  };
+
+  const handleHexInputChange = (val: string) => {
+    const formatted = val.startsWith('#') ? val.toUpperCase() : `#${val.toUpperCase()}`;
+    setHexInput(formatted);
+    if (/^#[0-9A-F]{6}$/i.test(formatted)) {
+      pushBgState((prev) => ({
+        ...prev,
+        mode: 'color',
+        solidColor: formatted,
+      }));
+    }
+  };
+
+  const handleEyeDropperPick = async () => {
+    if (!window.EyeDropper) return;
+    try {
+      const dropper = new window.EyeDropper();
+      const result = await dropper.open();
+      if (result?.sRGBHex) {
+        handleSelectSolidColor(result.sRGBHex);
+      }
+    } catch {
+      // User cancelled eyedropper
+    }
+  };
+
+  const handleCustomBgFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setBgUploadError(null);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const lowerName = file.name.toLowerCase();
+    const validExt = ['.jpg', '.jpeg', '.png', '.webp'].some((ext) =>
+      lowerName.endsWith(ext)
+    );
+
+    if (!validTypes.includes(file.type.toLowerCase()) && !validExt) {
+      setBgUploadError(
+        `Unsupported background format "${file.name}". Please upload a JPG, PNG, or WEBP image.`
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        pushBgState((prev) => ({
+          ...prev,
+          mode: 'upload',
+          uploadedBgUrl: reader.result as string,
+          uploadedBgName: file.name,
+          transform: { ...DEFAULT_BG_TRANSFORM },
+        }));
+      }
+    };
+    reader.onerror = () => {
+      setBgUploadError('Could not read the selected background image file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Pointer drag on canvas to reposition background photo or uploaded background
+  const canRepositionBg =
+    (currentBgState.mode === 'photo' || currentBgState.mode === 'upload') &&
+    previewMode === 'after';
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canRepositionBg) return;
+    setIsDraggingBg(true);
+    dragStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      startOffsetX: currentBgState.transform.offsetX,
+      startOffsetY: currentBgState.transform.offsetY,
+    };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingBg || !dragStartRef.current) return;
+    const dx = e.clientX - dragStartRef.current.clientX;
+    const dy = e.clientY - dragStartRef.current.clientY;
+    const nextX = Math.max(
+      -100,
+      Math.min(100, Math.round(dragStartRef.current.startOffsetX + dx * 0.25))
+    );
+    const nextY = Math.max(
+      -100,
+      Math.min(100, Math.round(dragStartRef.current.startOffsetY + dy * 0.25))
+    );
+
+    setHistory((prev) => {
+      const copy = [...prev];
+      const current = copy[historyIndex] || INITIAL_BG_STATE;
+      copy[historyIndex] = {
+        ...current,
+        transform: {
+          ...current.transform,
+          offsetX: nextX,
+          offsetY: nextY,
+        },
+      };
+      return copy;
+    });
+  };
+
+  const handleCanvasPointerUp = () => {
+    setIsDraggingBg(false);
+    dragStartRef.current = null;
+  };
+
+  // Export Handlers (Using Real HTML5 Canvas Compositing)
+  const baseSlug = image.filename
+    .replace(/\.[^/.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '') || 'image';
+
+  const triggerDownload = (dataUrl: string, downloadFilename: string) => {
     const link = document.createElement('a');
-    link.href = image.previewUrl;
-    link.download = image.filename;
+    link.href = dataUrl;
+    link.download = downloadFilename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
+  // 1. Download PNG with Transparency
+  const handleDownloadTransparentPng = () => {
+    if (!cutoutPngUrl) return;
+    triggerDownload(cutoutPngUrl, `nm-bg-remover-${baseSlug}-transparent.png`);
+  };
+
+  // 2. Download JPG with Selected Background
+  const handleDownloadJpgWithBackground = async () => {
+    if (!cutoutPngUrl || isExporting) return;
+    setIsExporting(true);
+    try {
+      const res = await compositeSubjectWithBackground(
+        cutoutPngUrl,
+        currentBgState,
+        'jpeg',
+        0.95
+      );
+      triggerDownload(res.dataUrl, `nm-bg-remover-${baseSlug}-edited.jpg`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // 3. Download High-Quality Image (Full-Res Composited PNG)
+  const handleDownloadHighQualityImage = async () => {
+    if (!cutoutPngUrl || isExporting) return;
+    setIsExporting(true);
+    try {
+      const res = await compositeSubjectWithBackground(
+        cutoutPngUrl,
+        currentBgState,
+        'png',
+        1.0
+      );
+      triggerDownload(res.dataUrl, `nm-bg-remover-${baseSlug}-hq.png`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const displayImageUrl =
+    previewMode === 'before'
+      ? image.previewUrl
+      : compositedPreviewUrl || cutoutPngUrl || image.previewUrl;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="editor-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
+      aria-labelledby="bg-editor-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
     >
-      <div className="relative w-full max-w-5xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-auto">
-        {/* Top Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50">
-          <div>
-            <h2
-              id="editor-modal-title"
-              className="text-base font-bold text-slate-900"
-            >
-              NM BG Remover — Image Editor & Pre-Processing Workspace
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {image.filename} · {image.width} × {image.height} px ·{' '}
-              {formatFileSize(image.sizeBytes)}
-            </p>
+      <div className="relative w-full max-w-[1280px] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-auto flex flex-col max-h-[94vh]">
+        {/* TOP EDITOR HEADER BAR */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-3">
+            <div>
+              <h2
+                id="bg-editor-modal-title"
+                className="text-sm sm:text-base font-bold text-slate-900"
+              >
+                NM BG Remover — Background Studio Editor
+              </h2>
+              <p className="text-xs text-slate-500">
+                {image.filename} · {image.width} × {image.height} px ·{' '}
+                {formatFileSize(image.sizeBytes)}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Mode Switcher */}
-            <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg">
+          {/* Undo / Redo / Reset / Before-After Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Undo & Redo */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1">
               <button
                 type="button"
-                onClick={() => setEditorTab('source-inspector')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  editorTab === 'source-inspector'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={handleUndo}
+                disabled={historyIndex <= 0}
+                className="p-1.5 text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
+                title="Undo background change"
+                aria-label="Undo"
               >
-                Source Image Inspector
+                <Undo2 className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setEditorTab('local-canvas-sandbox')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  editorTab === 'local-canvas-sandbox'
-                    ? 'bg-white text-slate-900 shadow-xs'
+                onClick={handleRedo}
+                disabled={historyIndex >= history.length - 1}
+                className="p-1.5 text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
+                title="Redo background change"
+                aria-label="Redo"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetToTransparent}
+                disabled={currentBgState.mode === 'transparent'}
+                className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 hover:text-blue-600 disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                title="Reset background to transparent"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Reset BG</span>
+              </button>
+            </div>
+
+            {/* Before / Split / After Toggle */}
+            <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg text-xs">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('before')}
+                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                  previewMode === 'before'
+                    ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Local Chroma Sandbox (Non-AI)
+                Before
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('split')}
+                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                  previewMode === 'split'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Split Compare
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('after')}
+                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                  previewMode === 'after'
+                    ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                After
               </button>
             </div>
 
@@ -194,283 +576,1040 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               type="button"
               onClick={onClose}
               className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
-              aria-label="Close editor"
+              aria-label="Close Background Editor"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* Honest Backend API Integration Status Banner */}
-        <div className="px-6 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
-          <div className="flex items-center gap-2">
-            <ServerCrash className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              <strong>Backend AI API Status:</strong> Real neural background removal requires connecting a backend segmentation API at{' '}
-              <code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">
-                {config.apiEndpointPath}
-              </code>
-              . No simulated AI results are shown.
-            </span>
+        {/* API STATUS / ACTION BANNER IF NOT YET PROCESSED */}
+        {!cutoutPngUrl && (
+          <div className="px-6 py-3 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950 shrink-0">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+              <span>
+                <strong>Step 1:</strong> Remove the original background via the Photoroom Sandbox API to unlock live background replacement and compositing.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isCallingApi}
+              onClick={handleRunPhotoroomApi}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
+            >
+              {isCallingApi ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Removing Background...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Remove Background Now</span>
+                </>
+              )}
+            </button>
           </div>
-          <span className="font-mono text-[11px] text-amber-800">
-            Client-Side Upload & Validation Ready
-          </span>
-        </div>
+        )}
 
-        {editorTab === 'source-inspector' ? (
-          <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left 8 Cols: Original Source Preview Canvas */}
-            <div className="lg:col-span-8 flex flex-col bg-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-2.5 bg-white border-b border-slate-200 text-xs text-slate-600">
-                <span className="font-medium text-slate-800">
-                  Original Unaltered Image Preview
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                    className="p-1.5 hover:bg-slate-100 rounded-md cursor-pointer"
-                    title="Zoom Out"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono tabular-nums w-11 text-center">
-                    {Math.round(zoom * 100)}%
+        {/* API ERROR BANNER */}
+        {apiErrorMsg && (
+          <div
+            role="alert"
+            className="px-6 py-3 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-900 shrink-0"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{apiErrorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApiErrorMsg(null)}
+              className="text-rose-600 hover:text-rose-900 font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* MAIN 2-COLUMN WORKSPACE: LEFT CANVAS VIEWPORT + RIGHT BACKGROUND EDITOR PANEL */}
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto">
+          {/* LEFT 7 COLUMNS: Interactive Preview & Export Stage */}
+          <div className="lg:col-span-7 flex flex-col justify-between bg-slate-100 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 sm:p-6">
+            {/* Viewport Sub-Toolbar: Zoom & Fit to Canvas */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-xs text-slate-600">
+              <div className="flex items-center gap-2">
+                {cutoutPngUrl ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>
+                      {currentBgState.mode === 'transparent'
+                        ? 'Transparent PNG Active'
+                        : currentBgState.mode === 'color'
+                        ? `Solid Color (${currentBgState.solidColor})`
+                        : currentBgState.mode === 'gradient'
+                        ? `Gradient (${currentBgState.gradient.name})`
+                        : currentBgState.mode === 'photo'
+                        ? 'Studio Gallery Background Composited'
+                        : 'Custom Uploaded Background Composited'}
+                    </span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.min(2, Number((z + 0.25).toFixed(2))))}
-                    className="p-1.5 hover:bg-slate-100 rounded-md cursor-pointer"
-                    title="Zoom In"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRotation((r) => (r + 90) % 360)}
-                    className="p-1.5 hover:bg-slate-100 rounded-md cursor-pointer"
-                    title="Rotate 90°"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-slate-500">
+                    <ServerCrash className="w-4 h-4 text-amber-600" />
+                    <span>Original Image Preview (Click Remove Background)</span>
+                  </span>
+                )}
               </div>
 
-              <div
-                className={`min-h-[380px] flex items-center justify-center p-6 overflow-hidden ${
-                  apiCutoutDataUrl ? 'alpha-checkerboard-light' : ''
-                }`}
-              >
-                <img
-                  src={apiCutoutDataUrl || image.previewUrl}
-                  alt={image.filename}
-                  referrerPolicy="no-referrer"
-                  style={{
-                    transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                  }}
-                  className="max-h-[340px] w-auto object-contain rounded-lg shadow-md transition-transform duration-150"
-                />
+              {/* Zoom & Fit to Canvas Controls */}
+              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCanvasZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))
+                  }
+                  className="p-1 text-slate-600 hover:text-blue-600 cursor-pointer"
+                  title="Zoom Out"
+                  aria-label="Zoom out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-mono tabular-nums text-xs font-semibold text-slate-800 w-11 text-center">
+                  {Math.round(canvasZoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCanvasZoom((z) => Math.min(2, Number((z + 0.25).toFixed(2))))
+                  }
+                  className="p-1 text-slate-600 hover:text-blue-600 cursor-pointer"
+                  title="Zoom In"
+                  aria-label="Zoom in"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCanvasZoom(1)}
+                  className="flex items-center gap-1 pl-1.5 border-l border-slate-200 text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                  title="Fit to Canvas (100%)"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>Fit</span>
+                </button>
               </div>
             </div>
 
-            {/* Right 4 Cols: Pre-flight Details & API Trigger Notice */}
-            <div className="lg:col-span-4 space-y-5">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Validated Image Properties
-                </h3>
-                <dl className="space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">Filename</dt>
-                    <dd className="font-semibold text-slate-900 truncate max-w-[180px]">
-                      {image.filename}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">Resolution</dt>
-                    <dd className="font-mono tabular-nums font-semibold text-slate-900">
-                      {image.width} × {image.height} px
-                    </dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">Aspect Ratio</dt>
-                    <dd className="font-mono tabular-nums font-semibold text-slate-900">
-                      {(image.width / Math.max(1, image.height)).toFixed(2)} : 1
-                    </dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">File Size</dt>
-                    <dd className="font-mono tabular-nums font-semibold text-slate-900">
-                      {formatFileSize(image.sizeBytes)}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-500">MIME Format</dt>
-                    <dd className="font-mono font-semibold text-slate-900">
-                      {image.mimeType}
-                    </dd>
-                  </div>
-                </dl>
+            {/* Main Canvas Stage */}
+            <div
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerLeave={handleCanvasPointerUp}
+              className={`relative flex-1 min-h-[340px] sm:min-h-[420px] rounded-2xl border border-slate-300/90 overflow-hidden flex items-center justify-center p-4 select-none alpha-checkerboard-light ${
+                canRepositionBg ? 'cursor-move' : 'cursor-default'
+              }`}
+            >
+              <div
+                style={{
+                  transform: `scale(${canvasZoom})`,
+                  transformOrigin: 'center center',
+                }}
+                className="relative inline-block max-h-[380px] transition-transform duration-150"
+              >
+                {/* Base Layer: Composited After Image */}
+                <img
+                  src={displayImageUrl}
+                  alt={`Edited preview of ${image.filename}`}
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  className="block max-h-[380px] w-auto object-contain rounded-lg shadow-md pointer-events-none"
+                />
+
+                {/* Split Before/After Overlay Curtain */}
+                {previewMode === 'split' && (
+                  <>
+                    <div
+                      style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
+                      className="absolute inset-0 pointer-events-none"
+                    >
+                      <img
+                        src={image.previewUrl}
+                        alt={`Original before of ${image.filename}`}
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        className="block w-full h-full object-contain rounded-lg"
+                      />
+                    </div>
+                    <div
+                      style={{ left: `${splitPos}%` }}
+                      className="absolute inset-y-0 -translate-x-1/2 w-0.5 bg-gradient-to-b from-[#2563EB] to-[#7C3AED] pointer-events-none"
+                    >
+                      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white flex items-center justify-center shadow-md">
+                        <MoveHorizontal className="w-4 h-4" />
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
-              {/* Action Buttons */}
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={isCallingApi}
-                  onClick={handleRunBackendAiRemoval}
-                  className="w-full py-3 px-4 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-60 rounded-xl shadow-sm transition-all cursor-pointer"
-                >
-                  {isCallingApi
-                    ? 'Calling Backend API...'
-                    : 'Run AI Background Removal (Backend API)'}
-                </button>
-
-                {apiTriggerMessage && (
-                  <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-start gap-2">
-                    <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                    <span>{apiTriggerMessage}</span>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const link = document.createElement('a');
-                    link.href = apiCutoutDataUrl || image.previewUrl;
-                    link.download = apiCutoutDataUrl
-                      ? `nm-bg-remover-${image.filename.replace(/\.[^/.]+$/, '')}.png`
-                      : image.filename;
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>
-                    {apiCutoutDataUrl
-                      ? 'Download AI Cutout PNG'
-                      : 'Download Validated Original'}
+              {/* Loading Overlay */}
+              {(isCallingApi || isCompositing) && (
+                <div className="absolute inset-0 bg-white/75 backdrop-blur-xs flex flex-col items-center justify-center gap-2">
+                  <Loader2 className="w-7 h-7 text-[#2563EB] animate-spin" />
+                  <span className="text-xs font-semibold text-slate-800">
+                    {isCallingApi
+                      ? 'Removing background via Photoroom Sandbox API...'
+                      : 'Compositing high-resolution canvas...'}
                   </span>
+                </div>
+              )}
+
+              {/* Drag Hint when Photo or Uploaded Background is active */}
+              {canRepositionBg && (
+                <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-slate-900/75 text-white text-[11px] flex items-center gap-1.5 pointer-events-none">
+                  <Move className="w-3 h-3" />
+                  <span>Drag on canvas or use sliders to reposition background</span>
+                </div>
+              )}
+            </div>
+
+            {/* Split Slider Bar when in Split Compare mode */}
+            {previewMode === 'split' && (
+              <div className="pt-3 flex items-center gap-3 text-xs">
+                <span className="font-semibold text-slate-600">Before</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={splitPos}
+                  onChange={(e) => setSplitPos(parseInt(e.target.value, 10))}
+                  className="flex-1 accent-[#2563EB] cursor-pointer"
+                />
+                <span className="font-semibold text-purple-700">After</span>
+              </div>
+            )}
+
+            {/* BOTTOM EXPORT BAR: 3 REQUIRED DOWNLOAD OPTIONS */}
+            <div className="pt-4 mt-4 border-t border-slate-200 space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {/* 1. Download PNG with Transparency */}
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadTransparentPng}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>Download Transparent PNG</span>
                 </button>
 
+                {/* 2. Download JPG with Selected Background */}
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadJpgWithBackground}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                  <span>Download JPG with BG</span>
+                </button>
+
+                {/* 3. Download High-Quality Image (Composited Full-Res PNG) */}
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadHighQualityImage}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-45 rounded-xl shadow-sm transition-all cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Download High-Quality PNG</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span>
+                  Exports use real HTML5 Canvas pixel compositing at full resolution ({image.width} × {image.height} px).
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     onReplaceClick();
                   }}
-                  className="w-full py-2.5 px-4 text-xs font-semibold text-blue-700 hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
+                  className="font-semibold text-blue-600 hover:underline cursor-pointer"
                 >
-                  Select a Different Image
+                  Upload Another Image
                 </button>
               </div>
             </div>
           </div>
-        ) : (
-          /* Existing Turn-1 Local Canvas Chroma Sandbox (Preserved 100%) */
-          <div className="p-6 bg-[#090B14] text-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8">
-              <StudioViewport
-                originalSrc={image.previewUrl}
-                title={image.filename}
-                processed={processed}
-                isProcessing={isProcessing}
-                viewMode={viewMode}
-                onViewModeChange={setViewMode}
-                activeBackdrop={activeBackdrop}
-                customColor={customColor}
-                brushStrokes={brushStrokes}
-                onAddBrushStroke={(s) => setBrushStrokes((prev) => [...prev, s])}
-                onUndoBrushStroke={() =>
-                  setBrushStrokes((prev) => prev.slice(0, -1))
-                }
-                onClearBrushStrokes={() => setBrushStrokes([])}
-                checkerboardLight={checkerboardLight}
-                onToggleCheckerboardLight={() =>
-                  setCheckerboardLight((prev) => !prev)
-                }
-              />
-            </div>
-            <div className="lg:col-span-4 bg-[#0D1120] border border-indigo-950/90 rounded-2xl p-5 space-y-5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
-                <Sliders className="w-4 h-4" />
-                <span>Client-Side Canvas Chroma Utility (Non-AI)</span>
-              </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                This local browser canvas utility performs perimeter color-distance thresholding for solid studio backdrops. It does not use a server-side AI model.
-              </p>
 
-              <div className="space-y-3">
-                <div>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-slate-300">Chroma Threshold</span>
-                    <span className="font-mono tabular-nums text-indigo-300">
-                      {options.tolerance}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="14"
-                    max="82"
-                    value={options.tolerance}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        tolerance: parseInt(e.target.value, 10),
-                      }))
-                    }
-                    className="w-full accent-[#2563EB]"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-slate-300">Feather Radius</span>
-                    <span className="font-mono tabular-nums text-indigo-300">
-                      {options.featherRadius} px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="6"
-                    value={options.featherRadius}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        featherRadius: parseInt(e.target.value, 10),
-                      }))
-                    }
-                    className="w-full accent-[#7C3AED]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-2">
-                {BACKDROP_PRESETS.slice(0, 6).map((preset) => (
+          {/* RIGHT 5 COLUMNS: BACKGROUND EDITOR PANEL (COLOR / GRADIENT / PHOTOS / UPLOAD) */}
+          <div className="lg:col-span-5 flex flex-col bg-white p-5 space-y-5 overflow-y-auto max-h-[75vh] lg:max-h-none">
+            {/* 4 Required Background Option Tabs */}
+            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl">
+              {(
+                [
+                  { id: 'color', label: 'Color', icon: Palette },
+                  { id: 'gradient', label: 'Gradient', icon: Blend },
+                  { id: 'photos', label: 'Photos', icon: ImageIcon },
+                  { id: 'upload', label: 'Upload', icon: Upload },
+                ] as {
+                  id: BackgroundTabType;
+                  label: string;
+                  icon: React.FC<{ className?: string }>;
+                }[]
+              ).map((tab) => {
+                const IconComp = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
                   <button
-                    key={preset.id}
+                    key={tab.id}
                     type="button"
-                    onClick={() => {
-                      setCustomColor('');
-                      setActiveBackdrop(preset);
-                    }}
-                    className={`p-2 rounded-lg border text-[11px] text-slate-200 cursor-pointer ${
-                      activeBackdrop.id === preset.id
-                        ? 'border-blue-500 bg-indigo-950/60'
-                        : 'border-indigo-950'
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {preset.label.replace('NM ', '')}
+                    <IconComp className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
+
+            {/* TAB 1: SOLID COLOR PALETTE (56+ Colors, Custom Picker, HEX Input, Eyedropper, Reset to Transparent) */}
+            {activeTab === 'color' && (
+              <div className="space-y-4">
+                {/* Top Controls: Reset to Transparent + Custom Color Picker + HEX Input + Eyedropper */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800">
+                      Custom Color & HEX Value
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetToTransparent}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        currentBgState.mode === 'transparent'
+                          ? 'border-blue-600 bg-blue-50 text-blue-700'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400'
+                      }`}
+                    >
+                      Reset to Transparent
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {/* Native Color Picker Swatch */}
+                    <label
+                      className="relative w-10 h-10 rounded-xl border border-slate-300 shadow-2xs overflow-hidden shrink-0 cursor-pointer flex items-center justify-center"
+                      style={{
+                        backgroundColor:
+                          currentBgState.mode === 'color'
+                            ? currentBgState.solidColor
+                            : '#FFFFFF',
+                      }}
+                      title="Open custom color picker"
+                    >
+                      <input
+                        type="color"
+                        value={
+                          /^#[0-9A-F]{6}$/i.test(hexInput)
+                            ? hexInput
+                            : '#FFFFFF'
+                        }
+                        onChange={(e) => handleSelectSolidColor(e.target.value)}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {/* HEX Input Field */}
+                    <div className="flex-1">
+                      <input
+                        type="text"
+                        value={hexInput}
+                        maxLength={7}
+                        onChange={(e) => handleHexInputChange(e.target.value)}
+                        placeholder="#FFFFFF"
+                        aria-label="HEX color code"
+                        className="w-full px-3 py-2 text-xs font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+
+                    {/* Browser Eyedropper Button */}
+                    <button
+                      type="button"
+                      onClick={handleEyeDropperPick}
+                      disabled={!eyeDropperSupported}
+                      title={
+                        eyeDropperSupported
+                          ? 'Sample a color from your screen'
+                          : 'EyeDropper API is not supported in this browser'
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-xl transition-colors cursor-pointer"
+                    >
+                      <Pipette className="w-3.5 h-3.5 text-purple-600" />
+                      <span>Eyedropper</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 56 Selectable Color Swatches Grid */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-800">
+                      Studio Color Palette ({SOLID_COLOR_PALETTE.length} Shades)
+                    </span>
+                    <span className="text-slate-500">
+                      {currentBgState.mode === 'color'
+                        ? SOLID_COLOR_PALETTE.find(
+                            (s) =>
+                              s.hex.toUpperCase() ===
+                              currentBgState.solidColor.toUpperCase()
+                          )?.name || currentBgState.solidColor
+                        : 'Transparent'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-8 gap-2 pt-1">
+                    {/* Transparent Checkerboard Tile */}
+                    <button
+                      type="button"
+                      onClick={handleResetToTransparent}
+                      title="Transparent Background"
+                      className={`h-8 rounded-lg border alpha-checkerboard-light flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                        currentBgState.mode === 'transparent'
+                          ? 'ring-2 ring-blue-600 border-blue-600'
+                          : 'border-slate-300'
+                      }`}
+                    >
+                      {currentBgState.mode === 'transparent' && (
+                        <Check className="w-3.5 h-3.5 text-blue-700" />
+                      )}
+                    </button>
+
+                    {SOLID_COLOR_PALETTE.map((swatch) => {
+                      const isSelected =
+                        currentBgState.mode === 'color' &&
+                        currentBgState.solidColor.toUpperCase() ===
+                          swatch.hex.toUpperCase();
+                      const isLight =
+                        swatch.family === 'White' ||
+                        swatch.family === 'Yellow' ||
+                        swatch.family === 'Beige' ||
+                        swatch.hex === '#FAF8F5' ||
+                        swatch.hex === '#F1F5F9' ||
+                        swatch.hex === '#E2E8F0';
+
+                      return (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          onClick={() => handleSelectSolidColor(swatch.hex)}
+                          title={`${swatch.name} (${swatch.hex})`}
+                          style={{ backgroundColor: swatch.hex }}
+                          className={`h-8 rounded-lg border flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                            isSelected
+                              ? 'ring-2 ring-blue-600 border-blue-600'
+                              : 'border-slate-300/80'
+                          }`}
+                        >
+                          {isSelected && (
+                            <Check
+                              className={`w-3.5 h-3.5 ${
+                                isLight ? 'text-slate-900' : 'text-white'
+                              }`}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: GRADIENT BACKGROUNDS (Presets, 2 or 3 Colors, Linear/Radial, Angle 0-360) */}
+            {activeTab === 'gradient' && (
+              <div className="space-y-4">
+                {/* Custom Gradient Controls */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">
+                      Gradient Style & Color Stops
+                    </span>
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-lg text-xs">
+                      {(['linear', 'radial'] as const).map((style) => (
+                        <button
+                          key={style}
+                          type="button"
+                          onClick={() =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              mode: 'gradient',
+                              gradient: {
+                                ...prev.gradient,
+                                style,
+                              },
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md font-semibold capitalize transition-colors cursor-pointer ${
+                            currentBgState.gradient.style === style
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {style}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 2 or 3 Color Stop Pickers */}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {currentBgState.gradient.colors.map((col, idx) => (
+                      <label
+                        key={idx}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs cursor-pointer"
+                      >
+                        <span
+                          className="w-5 h-5 rounded-md border border-slate-300"
+                          style={{ backgroundColor: col }}
+                        />
+                        <input
+                          type="color"
+                          value={col}
+                          onChange={(e) => {
+                            const updatedColors = [
+                              ...currentBgState.gradient.colors,
+                            ];
+                            updatedColors[idx] = e.target.value.toUpperCase();
+                            pushBgState((prev) => ({
+                              ...prev,
+                              mode: 'gradient',
+                              gradient: {
+                                ...prev.gradient,
+                                id: 'custom-gradient',
+                                name: 'Custom Gradient',
+                                colors: updatedColors,
+                              },
+                            }));
+                          }}
+                          className="sr-only"
+                        />
+                        <span className="font-mono text-[11px] text-slate-700">
+                          Stop {idx + 1}
+                        </span>
+                      </label>
+                    ))}
+
+                    {currentBgState.gradient.colors.length < 3 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushBgState((prev) => ({
+                            ...prev,
+                            mode: 'gradient',
+                            gradient: {
+                              ...prev.gradient,
+                              colors: [...prev.gradient.colors, '#7C3AED'],
+                            },
+                          }))
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                      >
+                        + Add 3rd Color
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushBgState((prev) => ({
+                            ...prev,
+                            mode: 'gradient',
+                            gradient: {
+                              ...prev.gradient,
+                              colors: prev.gradient.colors.slice(0, 2),
+                            },
+                          }))
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-200/70 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Use 2 Colors
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Gradient Angle Slider (for Linear style) */}
+                  {currentBgState.gradient.style === 'linear' && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="text-slate-600 font-medium">
+                          Gradient Angle
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-blue-700">
+                          {currentBgState.gradient.angle}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="360"
+                        step="5"
+                        value={currentBgState.gradient.angle}
+                        onChange={(e) => {
+                          const angle = parseInt(e.target.value, 10);
+                          pushBgState((prev) => ({
+                            ...prev,
+                            mode: 'gradient',
+                            gradient: {
+                              ...prev.gradient,
+                              angle,
+                            },
+                          }));
+                        }}
+                        className="w-full accent-[#2563EB] cursor-pointer"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Preset Gradients Grid */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-bold text-slate-800">
+                    Curated Studio Gradients ({GRADIENT_PRESETS.length})
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {GRADIENT_PRESETS.map((preset) => {
+                      const isSelected =
+                        currentBgState.mode === 'gradient' &&
+                        currentBgState.gradient.id === preset.id;
+                      const cssGrad =
+                        preset.style === 'radial'
+                          ? `radial-gradient(circle, ${preset.colors.join(', ')})`
+                          : `linear-gradient(${preset.angle}deg, ${preset.colors.join(', ')})`;
+
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              mode: 'gradient',
+                              gradient: { ...preset },
+                            }))
+                          }
+                          className={`group flex flex-col items-center gap-1.5 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                            isSelected
+                              ? 'border-blue-600 ring-2 ring-blue-500/20 bg-blue-50/30'
+                              : 'border-slate-200 hover:border-blue-300 bg-white'
+                          }`}
+                        >
+                          <div
+                            style={{ background: cssGrad }}
+                            className="w-full h-11 rounded-lg border border-black/10 flex items-center justify-center"
+                          >
+                            {isSelected && (
+                              <Check className="w-4 h-4 text-white drop-shadow" />
+                            )}
+                          </div>
+                          <span className="text-[11px] font-semibold text-slate-700 truncate w-full text-center">
+                            {preset.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: BACKGROUND PHOTO GALLERY (12 Categories + Search + Transform Controls) */}
+            {activeTab === 'photos' && (
+              <div className="space-y-4">
+                {/* Search Input */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={photoSearch}
+                    onChange={(e) => setPhotoSearch(e.target.value)}
+                    placeholder="Search Nature, Studio, Office, Luxury, Passport..."
+                    className="w-full pl-9 pr-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+
+                {/* 12 Category Pills/Tabs */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5">
+                  {GALLERY_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setPhotoCategory(cat)}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        photoCategory === cat
+                          ? 'bg-[#2563EB] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Photo Thumbnail Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[250px] overflow-y-auto pr-1">
+                  {filteredGalleryItems.map((item) => {
+                    const thumbUrl = getGalleryPhotoThumbnailUrl(item);
+                    const isSelected =
+                      currentBgState.mode === 'photo' &&
+                      currentBgState.photoId === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          pushBgState((prev) => ({
+                            ...prev,
+                            mode: 'photo',
+                            photoId: item.id,
+                          }))
+                        }
+                        className={`group flex flex-col text-left rounded-xl overflow-hidden border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-blue-600 ring-2 ring-blue-500/25 bg-blue-50/20'
+                            : 'border-slate-200 hover:border-blue-300 bg-white'
+                        }`}
+                      >
+                        <div className="relative h-20 w-full bg-slate-100 overflow-hidden">
+                          <img
+                            src={thumbUrl}
+                            alt={item.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
+                          />
+                          {isSelected && (
+                            <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center shadow">
+                              <Check className="w-3 h-3" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-2">
+                          <p className="text-[11px] font-bold text-slate-800 truncate">
+                            {item.title}
+                          </p>
+                          <p className="text-[10px] text-slate-500 truncate">
+                            {item.category}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Transform Controls when a Gallery Photo is active */}
+                {currentBgState.mode === 'photo' && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-800">
+                        Background Position & Scale
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushBgState((prev) => ({
+                            ...prev,
+                            transform: { ...DEFAULT_BG_TRANSFORM },
+                          }))
+                        }
+                        className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                      >
+                        Reset Position
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] text-slate-500">
+                          Zoom ({Math.round(currentBgState.transform.scale * 100)}%)
+                        </label>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="2.2"
+                          step="0.05"
+                          value={currentBgState.transform.scale}
+                          onChange={(e) =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              transform: {
+                                ...prev.transform,
+                                scale: parseFloat(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2563EB]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500">
+                          Pan X ({currentBgState.transform.offsetX}%)
+                        </label>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="80"
+                          step="2"
+                          value={currentBgState.transform.offsetX}
+                          onChange={(e) =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              transform: {
+                                ...prev.transform,
+                                offsetX: parseInt(e.target.value, 10),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2563EB]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500">
+                          Pan Y ({currentBgState.transform.offsetY}%)
+                        </label>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="80"
+                          step="2"
+                          value={currentBgState.transform.offsetY}
+                          onChange={(e) =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              transform: {
+                                ...prev.transform,
+                                offsetY: parseInt(e.target.value, 10),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2563EB]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 4: UPLOAD CUSTOM BACKGROUND (JPG, PNG, WEBP + Position, Zoom & Fit Controls) */}
+            {activeTab === 'upload' && (
+              <div className="space-y-4">
+                <input
+                  ref={customBgInputRef}
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  onChange={handleCustomBgFileUpload}
+                  className="hidden"
+                />
+
+                {bgUploadError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                    {bgUploadError}
+                  </div>
+                )}
+
+                <div className="p-5 rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/30 text-center space-y-3">
+                  <div className="w-11 h-11 mx-auto rounded-xl bg-white border border-blue-200 text-blue-600 flex items-center justify-center shadow-2xs">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Upload Custom Background Image
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Supports JPG, PNG, and WEBP backgrounds
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => customBgInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl shadow-xs cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Select Background Image</span>
+                  </button>
+                </div>
+
+                {/* Uploaded Custom Background Controls (Fit, Zoom, Pan X/Y) */}
+                {currentBgState.uploadedBgUrl && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={currentBgState.uploadedBgUrl}
+                          alt="Uploaded background thumbnail"
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-300 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">
+                            {currentBgState.uploadedBgName ||
+                              'Custom Background'}
+                          </p>
+                          <p className="text-[11px] text-emerald-700">
+                            Active behind subject
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushBgState((prev) => ({
+                            ...prev,
+                            mode: 'upload',
+                            transform: { ...DEFAULT_BG_TRANSFORM },
+                          }))
+                        }
+                        className="text-blue-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                      >
+                        Reset Fit
+                      </button>
+                    </div>
+
+                    {/* Fit Mode Selector (Cover / Contain / Stretch) */}
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">
+                        Background Fit Mode
+                      </span>
+                      <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-lg">
+                        {(
+                          [
+                            { id: 'cover', label: 'Cover' },
+                            { id: 'contain', label: 'Contain' },
+                            { id: 'stretch', label: 'Fill' },
+                          ] as { id: BackgroundFitMode; label: string }[]
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              pushBgState((prev) => ({
+                                ...prev,
+                                mode: 'upload',
+                                transform: {
+                                  ...prev.transform,
+                                  fit: m.id,
+                                },
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                              currentBgState.transform.fit === m.id
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Scale, Horizontal X, Vertical Y Sliders */}
+                    <div className="space-y-2.5">
+                      <div>
+                        <div className="flex justify-between text-[11px] mb-0.5">
+                          <span className="text-slate-600">Background Scale / Zoom</span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-900">
+                            {Math.round(currentBgState.transform.scale * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="2.5"
+                          step="0.05"
+                          value={currentBgState.transform.scale}
+                          onChange={(e) =>
+                            pushBgState((prev) => ({
+                              ...prev,
+                              mode: 'upload',
+                              transform: {
+                                ...prev.transform,
+                                scale: parseFloat(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2563EB]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <div className="flex justify-between text-[11px] mb-0.5">
+                            <span className="text-slate-600">Horizontal X</span>
+                            <span className="font-mono tabular-nums">
+                              {currentBgState.transform.offsetX}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-100"
+                            max="100"
+                            step="2"
+                            value={currentBgState.transform.offsetX}
+                            onChange={(e) =>
+                              pushBgState((prev) => ({
+                                ...prev,
+                                mode: 'upload',
+                                transform: {
+                                  ...prev.transform,
+                                  offsetX: parseInt(e.target.value, 10),
+                                },
+                              }))
+                            }
+                            className="w-full accent-[#2563EB]"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[11px] mb-0.5">
+                            <span className="text-slate-600">Vertical Y</span>
+                            <span className="font-mono tabular-nums">
+                              {currentBgState.transform.offsetY}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-100"
+                            max="100"
+                            step="2"
+                            value={currentBgState.transform.offsetY}
+                            onChange={(e) =>
+                              pushBgState((prev) => ({
+                                ...prev,
+                                mode: 'upload',
+                                transform: {
+                                  ...prev.transform,
+                                  offsetY: parseInt(e.target.value, 10),
+                                },
+                              }))
+                            }
+                            className="w-full accent-[#7C3AED]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
