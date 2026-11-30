@@ -83,6 +83,15 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   onReplaceClick,
   onUpdateImage,
 }) => {
+  // Prevent background page scrolling while the editor modal is open
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
   // Active transparent PNG from Photoroom API
   const [cutoutPngUrl, setCutoutPngUrl] = useState<string | null>(
     image.processedPngUrl || null
@@ -187,7 +196,6 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       if (image.file) {
         formData.append('image_file', image.file, image.filename);
       } else {
-        // Convert previewUrl (data URL or sample URL) to a binary Blob
         const fetched = await fetch(image.previewUrl);
         if (!fetched.ok) {
           throw new Error(
@@ -303,7 +311,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   };
 
   const handleHexInputChange = (val: string) => {
-    const formatted = val.startsWith('#') ? val.toUpperCase() : `#${val.toUpperCase()}`;
+    const formatted = val.startsWith('#')
+      ? val.toUpperCase()
+      : `#${val.toUpperCase()}`;
     setHexInput(formatted);
     if (/^#[0-9A-F]{6}$/i.test(formatted)) {
       pushBgState((prev) => ({
@@ -414,11 +424,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   };
 
   // Export Handlers (Using Real HTML5 Canvas Compositing)
-  const baseSlug = image.filename
-    .replace(/\.[^/.]+$/, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '') || 'image';
+  const baseSlug =
+    image.filename
+      .replace(/\.[^/.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '') || 'image';
 
   const triggerDownload = (dataUrl: string, downloadFilename: string) => {
     const link = document.createElement('a');
@@ -479,35 +490,34 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="bg-editor-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-0 z-50 flex flex-col lg:items-center lg:justify-center bg-slate-950/75 backdrop-blur-xs p-0 lg:p-6 overflow-hidden"
     >
-      <div className="relative w-full max-w-[1280px] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-auto flex flex-col max-h-[94vh]">
-        {/* TOP EDITOR HEADER BAR */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
-          <div className="flex items-center gap-3">
-            <div>
-              <h2
-                id="bg-editor-modal-title"
-                className="text-sm sm:text-base font-bold text-slate-900"
-              >
-                NM BG Remover — Background Studio Editor
-              </h2>
-              <p className="text-xs text-slate-500">
-                {image.filename} · {image.width} × {image.height} px ·{' '}
-                {formatFileSize(image.sizeBytes)}
-              </p>
-            </div>
+      {/* Dynamic Viewport Container: 100dvh on mobile, max-w-[1280px] card on desktop */}
+      <div className="relative w-full h-[100dvh] max-h-[100dvh] lg:h-[90dvh] lg:max-h-[900px] lg:max-w-[1280px] bg-white lg:border lg:border-slate-200 lg:rounded-2xl shadow-2xl overflow-hidden flex flex-col min-h-0">
+        {/* TOP EDITOR HEADER BAR (Compact, Safe-Area Top Inset on Mobile) */}
+        <div className="safe-top-pad flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="min-w-0 flex-1">
+            <h2
+              id="bg-editor-modal-title"
+              className="text-sm sm:text-base font-bold text-slate-900 truncate"
+            >
+              NM BG Remover — Background Studio Editor
+            </h2>
+            <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+              {image.filename} · {image.width} × {image.height} px ·{' '}
+              {formatFileSize(image.sizeBytes)}
+            </p>
           </div>
 
-          {/* Undo / Redo / Reset / Before-After Controls */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Close Button on Top-Right + Desktop Controls */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Undo & Redo */}
-            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1">
+            <div className="flex items-center gap-0.5 sm:gap-1 bg-white border border-slate-200 rounded-lg p-1">
               <button
                 type="button"
                 onClick={handleUndo}
                 disabled={historyIndex <= 0}
-                className="p-1.5 text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[36px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
                 title="Undo background change"
                 aria-label="Undo"
               >
@@ -517,7 +527,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 type="button"
                 onClick={handleRedo}
                 disabled={historyIndex >= history.length - 1}
-                className="p-1.5 text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[36px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center text-slate-700 hover:text-blue-600 disabled:opacity-35 rounded-md transition-colors cursor-pointer"
                 title="Redo background change"
                 aria-label="Redo"
               >
@@ -527,7 +537,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 type="button"
                 onClick={handleResetToTransparent}
                 disabled={currentBgState.mode === 'transparent'}
-                className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 hover:text-blue-600 disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                className="min-h-[36px] sm:min-h-[38px] flex items-center gap-1 px-2 text-xs font-semibold text-slate-700 hover:text-blue-600 disabled:opacity-40 rounded-md transition-colors cursor-pointer"
                 title="Reset background to transparent"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -535,12 +545,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               </button>
             </div>
 
-            {/* Before / Split / After Toggle */}
-            <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg text-xs">
+            {/* Desktop Before / Split / After Toggle */}
+            <div className="hidden md:flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg text-xs">
               <button
                 type="button"
                 onClick={() => setPreviewMode('before')}
-                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                   previewMode === 'before'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -551,7 +561,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setPreviewMode('split')}
-                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                   previewMode === 'split'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -562,7 +572,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setPreviewMode('after')}
-                className={`px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                   previewMode === 'after'
                     ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -575,7 +585,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
               aria-label="Close Background Editor"
             >
               <X className="w-5 h-5" />
@@ -585,18 +595,18 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
 
         {/* API STATUS / ACTION BANNER IF NOT YET PROCESSED */}
         {!cutoutPngUrl && (
-          <div className="px-6 py-3 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950 shrink-0">
+          <div className="px-4 sm:px-6 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950 shrink-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
               <span>
-                <strong>Step 1:</strong> Remove the original background via the Photoroom Sandbox API to unlock live background replacement and compositing.
+                <strong>Step 1:</strong> Remove the background via Photoroom AI to unlock live background compositing.
               </span>
             </div>
             <button
               type="button"
               disabled={isCallingApi}
               onClick={handleRunPhotoroomApi}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
             >
               {isCallingApi ? (
                 <>
@@ -617,7 +627,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
         {apiErrorMsg && (
           <div
             role="alert"
-            className="px-6 py-3 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-900 shrink-0"
+            className="px-4 sm:px-6 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-900 shrink-0"
           >
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -626,24 +636,27 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             <button
               type="button"
               onClick={() => setApiErrorMsg(null)}
-              className="text-rose-600 hover:text-rose-900 font-semibold cursor-pointer"
+              className="min-h-[36px] px-2 text-rose-600 hover:text-rose-900 font-semibold cursor-pointer"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* MAIN 2-COLUMN WORKSPACE: LEFT CANVAS VIEWPORT + RIGHT BACKGROUND EDITOR PANEL */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto">
-          {/* LEFT 7 COLUMNS: Interactive Preview & Export Stage */}
-          <div className="lg:col-span-7 flex flex-col justify-between bg-slate-100 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 sm:p-6">
-            {/* Viewport Sub-Toolbar: Zoom & Fit to Canvas */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-xs text-slate-600">
-              <div className="flex items-center gap-2">
+        {/* MAIN SCROLLABLE WORKSPACE:
+            - On mobile (< lg): Single unified vertical touch-scroll container (.editor-scroll-touch) so the user can smoothly scroll from the compact preview through all tabs, all 56 color swatches, and all 3 download buttons.
+            - On desktop (lg:*): 12-column split with independently scrollable left & right panels.
+        */}
+        <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 editor-scroll-touch lg:overflow-hidden">
+          {/* LEFT 7 COLUMNS: Interactive Preview & Desktop Export Stage */}
+          <div className="shrink-0 lg:shrink lg:col-span-7 lg:h-full lg:min-h-0 flex flex-col justify-between bg-slate-100 border-b lg:border-b-0 lg:border-r border-slate-200 p-3 sm:p-5 lg:overflow-y-auto">
+            {/* Viewport Sub-Toolbar: Status, Mobile Before/After Switcher & Zoom Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 text-xs text-slate-600">
+              <div className="flex items-center gap-1.5 min-w-0">
                 {cutoutPngUrl ? (
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 truncate">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">
                       {currentBgState.mode === 'transparent'
                         ? 'Transparent PNG Active'
                         : currentBgState.mode === 'color'
@@ -651,64 +664,107 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                         : currentBgState.mode === 'gradient'
                         ? `Gradient (${currentBgState.gradient.name})`
                         : currentBgState.mode === 'photo'
-                        ? 'Studio Gallery Background Composited'
-                        : 'Custom Uploaded Background Composited'}
+                        ? 'Gallery Background Active'
+                        : 'Custom Background Active'}
                     </span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 text-slate-500">
-                    <ServerCrash className="w-4 h-4 text-amber-600" />
-                    <span>Original Image Preview (Click Remove Background)</span>
+                  <span className="inline-flex items-center gap-1.5 text-slate-500 truncate">
+                    <ServerCrash className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="truncate">Original Image Preview</span>
                   </span>
                 )}
               </div>
 
-              {/* Zoom & Fit to Canvas Controls */}
-              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCanvasZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))
-                  }
-                  className="p-1 text-slate-600 hover:text-blue-600 cursor-pointer"
-                  title="Zoom Out"
-                  aria-label="Zoom out"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono tabular-nums text-xs font-semibold text-slate-800 w-11 text-center">
-                  {Math.round(canvasZoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCanvasZoom((z) => Math.min(2, Number((z + 0.25).toFixed(2))))
-                  }
-                  className="p-1 text-slate-600 hover:text-blue-600 cursor-pointer"
-                  title="Zoom In"
-                  aria-label="Zoom in"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCanvasZoom(1)}
-                  className="flex items-center gap-1 pl-1.5 border-l border-slate-200 text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
-                  title="Fit to Canvas (100%)"
-                >
-                  <Maximize2 className="w-3 h-3" />
-                  <span>Fit</span>
-                </button>
+              <div className="flex items-center gap-1.5 ml-auto">
+                {/* Mobile Before / Split / After Toggle */}
+                <div className="flex md:hidden items-center gap-0.5 p-0.5 bg-slate-200/90 rounded-lg text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('before')}
+                    className={`min-h-[32px] px-2 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                      previewMode === 'before'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Before
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('split')}
+                    className={`min-h-[32px] px-2 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                      previewMode === 'split'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Split
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('after')}
+                    className={`min-h-[32px] px-2 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
+                      previewMode === 'after'
+                        ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    After
+                  </button>
+                </div>
+
+                {/* Zoom & Fit to Canvas Controls */}
+                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCanvasZoom((z) =>
+                        Math.max(0.5, Number((z - 0.25).toFixed(2)))
+                      )
+                    }
+                    className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-600 hover:text-blue-600 cursor-pointer"
+                    title="Zoom Out"
+                    aria-label="Zoom out"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-800 w-10 text-center">
+                    {Math.round(canvasZoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCanvasZoom((z) =>
+                        Math.min(2, Number((z + 0.25).toFixed(2)))
+                      )
+                    }
+                    className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-600 hover:text-blue-600 cursor-pointer"
+                    title="Zoom In"
+                    aria-label="Zoom in"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasZoom(1)}
+                    className="min-h-[32px] flex items-center gap-1 pl-1.5 pr-1 border-l border-slate-200 text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                    title="Fit to Canvas (100%)"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Fit</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Main Canvas Stage */}
+            {/* Main Canvas Stage (Compact 210px on mobile so tabs and swatches are immediately reachable, full flex-1 on desktop) */}
             <div
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
               onPointerLeave={handleCanvasPointerUp}
-              className={`relative flex-1 min-h-[340px] sm:min-h-[420px] rounded-2xl border border-slate-300/90 overflow-hidden flex items-center justify-center p-4 select-none alpha-checkerboard-light ${
+              className={`relative h-[210px] sm:h-[260px] lg:h-auto lg:flex-1 lg:min-h-[360px] rounded-xl sm:rounded-2xl border border-slate-300/90 overflow-hidden flex items-center justify-center p-2.5 sm:p-4 select-none alpha-checkerboard-light ${
                 canRepositionBg ? 'cursor-move' : 'cursor-default'
               }`}
             >
@@ -717,7 +773,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   transform: `scale(${canvasZoom})`,
                   transformOrigin: 'center center',
                 }}
-                className="relative inline-block max-h-[380px] transition-transform duration-150"
+                className="relative inline-block max-h-[185px] sm:max-h-[230px] lg:max-h-[360px] transition-transform duration-150"
               >
                 {/* Base Layer: Composited After Image */}
                 <img
@@ -725,7 +781,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   alt={`Edited preview of ${image.filename}`}
                   referrerPolicy="no-referrer"
                   draggable={false}
-                  className="block max-h-[380px] w-auto object-contain rounded-lg shadow-md pointer-events-none"
+                  className="block max-h-[185px] sm:max-h-[230px] lg:max-h-[360px] w-auto object-contain rounded-lg shadow-md pointer-events-none"
                 />
 
                 {/* Split Before/After Overlay Curtain */}
@@ -758,8 +814,8 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               {/* Loading Overlay */}
               {(isCallingApi || isCompositing) && (
                 <div className="absolute inset-0 bg-white/75 backdrop-blur-xs flex flex-col items-center justify-center gap-2">
-                  <Loader2 className="w-7 h-7 text-[#2563EB] animate-spin" />
-                  <span className="text-xs font-semibold text-slate-800">
+                  <Loader2 className="w-6 h-6 sm:w-7 sm:h-7 text-[#2563EB] animate-spin" />
+                  <span className="text-xs font-semibold text-slate-800 text-center px-4">
                     {isCallingApi
                       ? 'Removing background via Photoroom Sandbox API...'
                       : 'Compositing high-resolution canvas...'}
@@ -769,16 +825,16 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
 
               {/* Drag Hint when Photo or Uploaded Background is active */}
               {canRepositionBg && (
-                <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-slate-900/75 text-white text-[11px] flex items-center gap-1.5 pointer-events-none">
+                <div className="absolute bottom-2 left-2 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] sm:text-[11px] flex items-center gap-1 pointer-events-none">
                   <Move className="w-3 h-3" />
-                  <span>Drag on canvas or use sliders to reposition background</span>
+                  <span>Drag or use sliders to reposition BG</span>
                 </div>
               )}
             </div>
 
             {/* Split Slider Bar when in Split Compare mode */}
             {previewMode === 'split' && (
-              <div className="pt-3 flex items-center gap-3 text-xs">
+              <div className="pt-2.5 flex items-center gap-3 text-xs">
                 <span className="font-semibold text-slate-600">Before</span>
                 <input
                   type="range"
@@ -792,37 +848,34 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               </div>
             )}
 
-            {/* BOTTOM EXPORT BAR: 3 REQUIRED DOWNLOAD OPTIONS */}
-            <div className="pt-4 mt-4 border-t border-slate-200 space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {/* 1. Download PNG with Transparency */}
+            {/* DESKTOP EXPORT BAR (Visible on lg+ inside left column; on mobile it sits cleanly below the Background Controls so tabs & color swatches come immediately below the canvas!) */}
+            <div className="hidden lg:block pt-4 mt-4 border-t border-slate-200 space-y-2.5">
+              <div className="grid grid-cols-3 gap-2.5">
                 <button
                   type="button"
                   disabled={!cutoutPngUrl || isExporting}
                   onClick={handleDownloadTransparentPng}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                   <span>Download Transparent PNG</span>
                 </button>
 
-                {/* 2. Download JPG with Selected Background */}
                 <button
                   type="button"
                   disabled={!cutoutPngUrl || isExporting}
                   onClick={handleDownloadJpgWithBackground}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-45 rounded-xl shadow-2xs transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 text-purple-600 shrink-0" />
                   <span>Download JPG with BG</span>
                 </button>
 
-                {/* 3. Download High-Quality Image (Composited Full-Res PNG) */}
                 <button
                   type="button"
                   disabled={!cutoutPngUrl || isExporting}
                   onClick={handleDownloadHighQualityImage}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-45 rounded-xl shadow-sm transition-all cursor-pointer"
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-45 rounded-xl shadow-sm transition-all cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Download High-Quality PNG</span>
@@ -847,10 +900,14 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             </div>
           </div>
 
-          {/* RIGHT 5 COLUMNS: BACKGROUND EDITOR PANEL (COLOR / GRADIENT / PHOTOS / UPLOAD) */}
-          <div className="lg:col-span-5 flex flex-col bg-white p-5 space-y-5 overflow-y-auto max-h-[75vh] lg:max-h-none">
-            {/* 4 Required Background Option Tabs */}
-            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl">
+          {/* RIGHT 5 COLUMNS: BACKGROUND EDITOR PANEL (COLOR / GRADIENT / PHOTOS / UPLOAD + MOBILE EXPORT ACTIONS) */}
+          <div className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col bg-white p-4 sm:p-5 space-y-5 lg:editor-scroll-touch safe-bottom-pad">
+            {/* 4 Required Background Option Tabs (Min 42px touch target height) */}
+            <div
+              role="tablist"
+              aria-label="Background Options"
+              className="grid grid-cols-4 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl shrink-0"
+            >
               {(
                 [
                   { id: 'color', label: 'Color', icon: Palette },
@@ -869,33 +926,35 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   <button
                     key={tab.id}
                     type="button"
+                    role="tab"
+                    aria-selected={isActive}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                    className={`min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                       isActive
                         ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     <IconComp className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tab.label}</span>
+                    <span className="truncate">{tab.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* TAB 1: SOLID COLOR PALETTE (56+ Colors, Custom Picker, HEX Input, Eyedropper, Reset to Transparent) */}
+            {/* TAB 1: SOLID COLOR PALETTE (56+ Colors with >= 44px touch targets, Custom Picker, HEX Input, Eyedropper, Reset to Transparent) */}
             {activeTab === 'color' && (
               <div className="space-y-4">
                 {/* Top Controls: Reset to Transparent + Custom Color Picker + HEX Input + Eyedropper */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800">
                       Custom Color & HEX Value
                     </span>
                     <button
                       type="button"
                       onClick={handleResetToTransparent}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                         currentBgState.mode === 'transparent'
                           ? 'border-blue-600 bg-blue-50 text-blue-700'
                           : 'border-slate-300 bg-white text-slate-700 hover:border-blue-400'
@@ -905,10 +964,10 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {/* Native Color Picker Swatch */}
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    {/* Native Color Picker Swatch (>= 42px touch target) */}
                     <label
-                      className="relative w-10 h-10 rounded-xl border border-slate-300 shadow-2xs overflow-hidden shrink-0 cursor-pointer flex items-center justify-center"
+                      className="relative w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border border-slate-300 shadow-2xs overflow-hidden shrink-0 cursor-pointer flex items-center justify-center"
                       style={{
                         backgroundColor:
                           currentBgState.mode === 'color'
@@ -930,7 +989,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     </label>
 
                     {/* HEX Input Field */}
-                    <div className="flex-1">
+                    <div className="flex-1 min-w-[110px]">
                       <input
                         type="text"
                         value={hexInput}
@@ -938,7 +997,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                         onChange={(e) => handleHexInputChange(e.target.value)}
                         placeholder="#FFFFFF"
                         aria-label="HEX color code"
-                        className="w-full px-3 py-2 text-xs font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                        className="w-full min-h-[44px] px-3 py-2 text-xs font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
                       />
                     </div>
 
@@ -952,7 +1011,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                           ? 'Sample a color from your screen'
                           : 'EyeDropper API is not supported in this browser'
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-xl transition-colors cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-xl transition-colors cursor-pointer shrink-0"
                     >
                       <Pipette className="w-3.5 h-3.5 text-purple-600" />
                       <span>Eyedropper</span>
@@ -960,13 +1019,13 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   </div>
                 </div>
 
-                {/* 56 Selectable Color Swatches Grid */}
-                <div className="space-y-2">
+                {/* 56 Selectable Color Swatches Grid (6 cols on mobile -> each swatch >= 44px x 44px touch target!) */}
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-slate-800">
                       Studio Color Palette ({SOLID_COLOR_PALETTE.length} Shades)
                     </span>
-                    <span className="text-slate-500">
+                    <span className="text-slate-500 truncate max-w-[140px]">
                       {currentBgState.mode === 'color'
                         ? SOLID_COLOR_PALETTE.find(
                             (s) =>
@@ -977,20 +1036,21 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-8 gap-2 pt-1">
-                    {/* Transparent Checkerboard Tile */}
+                  <div className="grid grid-cols-6 sm:grid-cols-8 lg:grid-cols-7 xl:grid-cols-8 gap-2 pt-1">
+                    {/* Transparent Checkerboard Tile (>= 44px touch target) */}
                     <button
                       type="button"
                       onClick={handleResetToTransparent}
                       title="Transparent Background"
-                      className={`h-8 rounded-lg border alpha-checkerboard-light flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                      aria-label="Transparent Background"
+                      className={`min-h-[44px] min-w-[44px] h-11 w-full rounded-xl border alpha-checkerboard-light flex items-center justify-center transition-transform active:scale-95 hover:scale-105 cursor-pointer ${
                         currentBgState.mode === 'transparent'
                           ? 'ring-2 ring-blue-600 border-blue-600'
                           : 'border-slate-300'
                       }`}
                     >
                       {currentBgState.mode === 'transparent' && (
-                        <Check className="w-3.5 h-3.5 text-blue-700" />
+                        <Check className="w-4 h-4 text-blue-700" />
                       )}
                     </button>
 
@@ -1013,8 +1073,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                           type="button"
                           onClick={() => handleSelectSolidColor(swatch.hex)}
                           title={`${swatch.name} (${swatch.hex})`}
+                          aria-label={`${swatch.name} ${swatch.hex}`}
                           style={{ backgroundColor: swatch.hex }}
-                          className={`h-8 rounded-lg border flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                          className={`min-h-[44px] min-w-[44px] h-11 w-full rounded-xl border flex items-center justify-center transition-transform active:scale-95 hover:scale-105 cursor-pointer ${
                             isSelected
                               ? 'ring-2 ring-blue-600 border-blue-600'
                               : 'border-slate-300/80'
@@ -1022,7 +1083,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                         >
                           {isSelected && (
                             <Check
-                              className={`w-3.5 h-3.5 ${
+                              className={`w-4 h-4 ${
                                 isLight ? 'text-slate-900' : 'text-white'
                               }`}
                             />
@@ -1038,9 +1099,8 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             {/* TAB 2: GRADIENT BACKGROUNDS (Presets, 2 or 3 Colors, Linear/Radial, Angle 0-360) */}
             {activeTab === 'gradient' && (
               <div className="space-y-4">
-                {/* Custom Gradient Controls */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800">
                       Gradient Style & Color Stops
                     </span>
@@ -1059,7 +1119,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               },
                             }))
                           }
-                          className={`px-2.5 py-1 rounded-md font-semibold capitalize transition-colors cursor-pointer ${
+                          className={`min-h-[36px] px-3 py-1 rounded-md font-semibold capitalize transition-colors cursor-pointer ${
                             currentBgState.gradient.style === style
                               ? 'bg-white text-slate-900 shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
@@ -1072,14 +1132,14 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   </div>
 
                   {/* 2 or 3 Color Stop Pickers */}
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {currentBgState.gradient.colors.map((col, idx) => (
                       <label
                         key={idx}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs cursor-pointer"
+                        className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs cursor-pointer"
                       >
                         <span
-                          className="w-5 h-5 rounded-md border border-slate-300"
+                          className="w-5 h-5 rounded-md border border-slate-300 shrink-0"
                           style={{ backgroundColor: col }}
                         />
                         <input
@@ -1122,7 +1182,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             },
                           }))
                         }
-                        className="px-2.5 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                        className="min-h-[42px] px-3 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-xl cursor-pointer"
                       >
                         + Add 3rd Color
                       </button>
@@ -1139,7 +1199,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             },
                           }))
                         }
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-200/70 hover:bg-slate-200 rounded-lg cursor-pointer"
+                        className="min-h-[42px] px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-200/70 hover:bg-slate-200 rounded-xl cursor-pointer"
                       >
                         Use 2 Colors
                       </button>
@@ -1174,7 +1234,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             },
                           }));
                         }}
-                        className="w-full accent-[#2563EB] cursor-pointer"
+                        className="w-full h-6 accent-[#2563EB] cursor-pointer"
                       />
                     </div>
                   )}
@@ -1206,7 +1266,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               gradient: { ...preset },
                             }))
                           }
-                          className={`group flex flex-col items-center gap-1.5 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                          className={`min-h-[68px] group flex flex-col items-center gap-1.5 p-2 rounded-xl border text-left transition-all cursor-pointer ${
                             isSelected
                               ? 'border-blue-600 ring-2 ring-blue-500/20 bg-blue-50/30'
                               : 'border-slate-200 hover:border-blue-300 bg-white'
@@ -1242,7 +1302,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     value={photoSearch}
                     onChange={(e) => setPhotoSearch(e.target.value)}
                     placeholder="Search Nature, Studio, Office, Luxury, Passport..."
-                    className="w-full pl-9 pr-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
+                    className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600"
                   />
                 </div>
 
@@ -1253,7 +1313,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       key={cat}
                       type="button"
                       onClick={() => setPhotoCategory(cat)}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         photoCategory === cat
                           ? 'bg-[#2563EB] text-white'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -1264,8 +1324,8 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   ))}
                 </div>
 
-                {/* Photo Thumbnail Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[250px] overflow-y-auto pr-1">
+                {/* Photo Thumbnail Grid (Unconstrained height on mobile for natural single-scroll; scrollable on desktop) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 lg:max-h-[280px] lg:overflow-y-auto pr-0.5">
                   {filteredGalleryItems.map((item) => {
                     const thumbUrl = getGalleryPhotoThumbnailUrl(item);
                     const isSelected =
@@ -1328,13 +1388,13 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             transform: { ...DEFAULT_BG_TRANSFORM },
                           }))
                         }
-                        className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                        className="min-h-[34px] px-2 text-blue-600 hover:underline font-semibold cursor-pointer"
                       >
                         Reset Position
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div>
                         <label className="block text-[11px] text-slate-500">
                           Zoom ({Math.round(currentBgState.transform.scale * 100)}%)
@@ -1354,7 +1414,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               },
                             }))
                           }
-                          className="w-full accent-[#2563EB]"
+                          className="w-full h-6 accent-[#2563EB]"
                         />
                       </div>
                       <div>
@@ -1376,7 +1436,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               },
                             }))
                           }
-                          className="w-full accent-[#2563EB]"
+                          className="w-full h-6 accent-[#2563EB]"
                         />
                       </div>
                       <div>
@@ -1398,7 +1458,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               },
                             }))
                           }
-                          className="w-full accent-[#2563EB]"
+                          className="w-full h-6 accent-[#2563EB]"
                         />
                       </div>
                     </div>
@@ -1439,7 +1499,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => customBgInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl shadow-xs cursor-pointer"
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl shadow-xs cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>Select Background Image</span>
@@ -1475,14 +1535,14 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             transform: { ...DEFAULT_BG_TRANSFORM },
                           }))
                         }
-                        className="text-blue-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                        className="min-h-[36px] px-2 text-blue-600 hover:underline font-semibold shrink-0 cursor-pointer"
                       >
                         Reset Fit
                       </button>
                     </div>
 
                     {/* Fit Mode Selector (Cover / Contain / Stretch) */}
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-slate-700">
                         Background Fit Mode
                       </span>
@@ -1507,7 +1567,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                                 },
                               }))
                             }
-                            className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                            className={`min-h-[34px] px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
                               currentBgState.transform.fit === m.id
                                 ? 'bg-white text-slate-900 shadow-2xs'
                                 : 'text-slate-600 hover:text-slate-900'
@@ -1523,7 +1583,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     <div className="space-y-2.5">
                       <div>
                         <div className="flex justify-between text-[11px] mb-0.5">
-                          <span className="text-slate-600">Background Scale / Zoom</span>
+                          <span className="text-slate-600">
+                            Background Scale / Zoom
+                          </span>
                           <span className="font-mono tabular-nums font-semibold text-slate-900">
                             {Math.round(currentBgState.transform.scale * 100)}%
                           </span>
@@ -1544,11 +1606,11 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                               },
                             }))
                           }
-                          className="w-full accent-[#2563EB]"
+                          className="w-full h-6 accent-[#2563EB]"
                         />
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <div className="flex justify-between text-[11px] mb-0.5">
                             <span className="text-slate-600">Horizontal X</span>
@@ -1572,7 +1634,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                                 },
                               }))
                             }
-                            className="w-full accent-[#2563EB]"
+                            className="w-full h-6 accent-[#2563EB]"
                           />
                         </div>
 
@@ -1599,7 +1661,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                                 },
                               }))
                             }
-                            className="w-full accent-[#7C3AED]"
+                            className="w-full h-6 accent-[#7C3AED]"
                           />
                         </div>
                       </div>
@@ -1608,6 +1670,60 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 )}
               </div>
             )}
+
+            {/* MOBILE & TABLET EXPORT BAR (< lg): Always accessible below the active Background tab inside the unified scrollable editor area with safe-area bottom padding */}
+            <div className="lg:hidden pt-4 mt-2 border-t border-slate-200 space-y-2.5">
+              <p className="text-xs font-bold text-slate-800">
+                Download & Export Options
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadTransparentPng}
+                  className="min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Download Transparent PNG</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadJpgWithBackground}
+                  className="min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-purple-600 shrink-0" />
+                  <span>Download JPG with BG</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!cutoutPngUrl || isExporting}
+                  onClick={handleDownloadHighQualityImage}
+                  className="min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-gradient-to-r from-[#2563EB] to-[#7C3AED] hover:from-[#1D4ED8] hover:to-[#6D28D9] disabled:opacity-45 rounded-xl shadow-sm transition-all cursor-pointer"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>Download High-Quality PNG</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500">
+                <span>
+                  Full-res HTML5 Canvas output ({image.width} × {image.height} px)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onReplaceClick();
+                  }}
+                  className="min-h-[36px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                >
+                  Upload Another Image
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
