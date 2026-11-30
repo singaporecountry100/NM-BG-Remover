@@ -52,14 +52,15 @@
 .editor-scroll-touch {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   min-height: 0;
 }
 
 .safe-top-pad {
-  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
 }
 
 .safe-bottom-pad {
-  padding-bottom: max(1.25rem, calc(env(safe-area-inset-bottom, 0px) + 1rem));
+  padding-bottom: max(0.65rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem));
 }
