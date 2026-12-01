@@ -1,0 +1,13 @@
+name = "nm-bg-remover"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# Cloudflare Pages & Workers Configuration for NM BG Remover
+# Do NOT commit secrets or API keys here.
+# Configure secrets via Cloudflare Dashboard or Wrangler CLI:
+#   npx wrangler pages secret put REMOVE_BG_API_KEY --project-name=nm-bg-remover
+
+[vars]
+APP_NAME = "NM BG Remover"
+APP_TAGLINE = "AI Background Remover by NM"
+MAX_UPLOAD_SIZE_MB = "15"
