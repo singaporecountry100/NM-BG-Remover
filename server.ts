@@ -499,6 +499,25 @@ async function startServer() {
     }
   });
 
+  // Explicitly serve /sitemap.xml and /robots.txt with strict Content-Type headers before SPA fallback
+  app.get('/sitemap.xml', (_req: Request, res: Response) => {
+    const sitemapPath = fs.existsSync(path.join(__dirname, 'dist/sitemap.xml'))
+      ? path.join(__dirname, 'dist/sitemap.xml')
+      : path.join(__dirname, 'public/sitemap.xml');
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).sendFile(sitemapPath);
+  });
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    const robotsPath = fs.existsSync(path.join(__dirname, 'dist/robots.txt'))
+      ? path.join(__dirname, 'dist/robots.txt')
+      : path.join(__dirname, 'public/robots.txt');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).sendFile(robotsPath);
+  });
+
   // Mount Vite middleware in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

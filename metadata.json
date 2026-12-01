@@ -1,6 +1,0 @@
-{
-  "name": "NM BG Remover",
-  "description": "AI Background Remover by NM — Precision subject isolation, alpha matting, and studio background compositing.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
